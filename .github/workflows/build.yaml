@@ -103,6 +103,7 @@ jobs:
         run: |
           echo "REPO_NAME=${GITHUB_REPOSITORY#*/}" >> $GITHUB_ENV
       - name: release
+        id: semantic
         if: github.event_name == 'push'
         uses: cycjimmy/semantic-release-action@v2
         env:
@@ -116,29 +117,26 @@ jobs:
             @semantic-release/exec@6.0.2
             @semantic-release/changelog@6.0.1
 
-      - uses: actions/checkout@v3
-        if: github.event_name == 'push'
-      - name: Set env
-        if: github.event_name == 'push'
-        run: |
-          git fetch --tags
-          export GITHUB_REF_NAME=$(git describe --tags --abbrev=0)
-          echo "RELEASE_VERSION=$GITHUB_REF_NAME" >> $GITHUB_ENV
+      # Only a published release moves the argocd tags. A ci:/chore: push makes no
+      # release, and reading the version back with `git describe` on a shallow
+      # checkout came out empty and blanked every news-ingest tag (weeb-argocd 35a1b0a3).
       - name: checkout argocd repo
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.semantic.outputs.new_release_published == 'true'
         uses: actions/checkout@v3
         with:
           repository: 'weeb-vip/weeb-argocd'
           token: ${{ secrets.ACCESS_TOKEN }}
           path: 'argocd'
       - name: deploy to argocd
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.semantic.outputs.new_release_published == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.ACCESS_TOKEN }}
           REPO_NAME: ${{ env.REPO_NAME }}
+          RELEASE_VERSION: ${{ steps.semantic.outputs.new_release_version }}
         # pull argocd repo and push to argocd
         run: |
           RELEASE_VERSION=$(echo $RELEASE_VERSION | sed 's/v//')
+          if [ -z "$RELEASE_VERSION" ]; then echo "no release version; not touching argocd" >&2; exit 1; fi
           cd argocd && find . -type f -name '*.yaml' -print0 | xargs -0 sed -E -i 's/(tag:[[:space:]]).*( # '"$REPO_NAME"')/\1'"$RELEASE_VERSION"'\2/'
           git config --global user.email "noreply@weeb.vip"
           git config --global user.name "weeb-vip"
